@@ -3,7 +3,7 @@
 		"emailAlerts": true,
 		"emailAlertsTo": "rweigel@gmu.edu",
 		"emailThreshold": 2,
-	        "url": "https://supermag.jhuapl.edu/hapi",
+	  "url": "https://csatools.esac.esa.int/HapiServer/hapi",
 		"interval": 600000,
 		"testName": "landing",
 		"tests": {
@@ -13,14 +13,14 @@
 			"firstByte": 1000,
 			"total": 2000,
 			"download": 1000,
-			"bodyRegExp": ["supermag",""]
+			"bodyRegExp": ["Cluster",""]
 		}
 	},
 	{
 		"emailAlerts": true,
 		"emailAlertsTo": "rweigel@gmu.edu",
 		"emailThreshold": 2,
-		"url": "https://supermag.jhuapl.edu/hapi/catalog",
+	  "url": "https://csatools.esac.esa.int/HapiServer/hapi/catalog",
 		"interval": 600000,
 		"testName": "catalog",
 		"tests": {
@@ -30,7 +30,7 @@
 			"firstByte": 1000,
 			"total": 2000,
 			"download": 1000,
-			"bodyRegExp": ["indices_all",""]
+			"bodyRegExp": ["C4_CP",""]
 		}
 	}
 ]

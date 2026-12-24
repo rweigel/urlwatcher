@@ -3,7 +3,7 @@
 		"emailAlerts": true,
 		"emailAlertsTo": "rweigel@gmu.edu",
 		"emailThreshold": 2,
-	        "url": "https://csatools.esac.esa.int/HapiServer/hapi",
+		"url": null,
 		"interval": 600000,
 		"testName": "landing",
 		"tests": {
@@ -12,16 +12,15 @@
 			"md5Changed": false,
 			"firstByte": 1000,
 			"total": 2000,
-			"download": 1000,
-			"bodyRegExp": ["Cluster",""]
+			"download": 1000
 		}
 	},
 	{
 		"emailAlerts": true,
 		"emailAlertsTo": "rweigel@gmu.edu",
 		"emailThreshold": 2,
-	        "url": "https://csatools.esac.esa.int/HapiServer/hapi/catalog",
-		"interval": 600000,
+		"url": null,
+		"interval": 601000,
 		"testName": "catalog",
 		"tests": {
 			"lengthChanged": true,
@@ -29,8 +28,7 @@
 			"md5Changed": false,
 			"firstByte": 1000,
 			"total": 2000,
-			"download": 1000,
-			"bodyRegExp": ["C4_CP",""]
+			"download": 1000
 		}
 	}
 ]

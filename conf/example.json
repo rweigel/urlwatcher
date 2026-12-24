@@ -2,6 +2,8 @@
 	"example": {
 		"__comment": "The string associated with the above key is the name of the test suite that will be used in emails and for log file names.",
 
+		"testName": "example1",
+
 		"__comment": "Set to true if alerts should be sent to address of emailAlertsTo below.",
 		"emailAlerts": false,
 

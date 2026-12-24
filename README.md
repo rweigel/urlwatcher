@@ -1,11 +1,11 @@
 # Install
 
-```
+```bash
 git clone https://github.com/rweigel/urlwatcher
 npm install
 ```
 
-Get either [`nodemailer.js`](test/email/nodemailer.js) or [`sendmail.js`](test/email/sendmail.js) to work. Edit the files to include credentials and then execute with `node`. 
+Get either [`nodemailer.js`](test/email/nodemailer.js) or [`sendmail.js`](test/email/sendmail.js) to work. Edit the files to include credentials and then execute with `node`.
 
 # Configure
 
@@ -18,7 +18,8 @@ The two configuration files mentioned below have comments that describe the opti
 
 Tested on Node 6-16.
 
-```
+```bash
+node urlwatcher.js --help
 node urlwatcher.js
 ```
 
@@ -26,6 +27,6 @@ node urlwatcher.js
 
 The following runs a simulation and is not an actual unit test.
 
-```
+```bash
 npm test
 ```
