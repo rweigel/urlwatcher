@@ -253,5 +253,23 @@
         ]
       }
     }
+  ],
+  "ep2-df": [{
+        "emailAlerts": true,
+        "emailAlertsTo": "rweigel@gmu.edu",
+        "url": "http://44.198.66.236/df.txt",
+        "interval": 3600000,
+        "testName": "landing",
+        "emailThreshold": 1,
+        "tests": {
+            "lengthChanged": true,
+            "statusCode": 200,
+            "md5Changed": true,
+            "firstByte": 1000,
+            "total": 2000,
+            "download": 1000,
+            "bodyRegExp": ["^$",""]
+        }
+    }
   ]
 }
