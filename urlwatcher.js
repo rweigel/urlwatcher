@@ -9,8 +9,7 @@ const yargs = require('yargs')
 const crypto = require('crypto')
 const mkdirp = require('mkdirp')
 const request = require('request')
-//const sendmail = require('sendmail')()
-const sendmail = require('sendmail')({'silent': true})
+const sendmail = require('sendmail')({ silent: true })
 const prettyHtml = require('json-pretty-html').default
 const nodemailer = require('nodemailer')
 const chkDskSpace = require('check-disk-space')
@@ -169,13 +168,13 @@ function scheduleTestFileCheck () {
 
 function summary () {
   let body = ''
-  let nError = 0    
+  let nError = 0
   for (const testName in urlTests) {
     const lastResult = urlTests[testName].results[urlTests[testName].results.length - 1]
     if (lastResult !== undefined) {
       const inError = lastResult.resquestError || lastResult.testError
       if (inError) {
-	nError = nError + 1
+        nError = nError + 1
         body += `❌: ${testName}\n`
         log(testName, `In error state: ${testName}`, 'error')
       }
@@ -377,6 +376,8 @@ function geturl (testName, attempt) {
     return
   }
 
+  // TODO: Share bounded agents per protocol. A new agent per request prevents
+  // socket reuse across tests and can leave idle sockets open until the peer closes them.
   let keepAliveAgent
   if (url.startsWith('https')) {
     keepAliveAgent = require('https').Agent({ keepAlive: true })
@@ -772,7 +773,7 @@ function dirList (dir, cb) {
 }
 
 function trimAbsolutePath (absolutePath) {
-  return absolutePath.replace(__dirname + '/', '')
+  return path.relative(__dirname, absolutePath)
 }
 
 function trimAbsolutePaths (results) {
@@ -1211,7 +1212,7 @@ function email (to, subject, text, cb) {
       if (err) {
         log(testName, `sendmail failed: ${err.stack || err}`, 'error')
       } else {
-          log(testName, `Email sent. Reply: ${reply}`)
+        log(testName, `Email sent. Reply: ${reply}`)
       }
       complete()
     })
