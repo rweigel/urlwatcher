@@ -300,8 +300,7 @@ function server () {
 
     function status (name) {
       const { tests, results } = urlTests[testKey(category, name)]
-      trimAbsolutePaths(results)
-      return { tests, results }
+      return { tests, results: results.map(withRelativePaths) }
     }
 
     if (testName !== undefined) return res.json(status(testName))
@@ -773,18 +772,16 @@ function dirList (dir, cb) {
 }
 
 function trimAbsolutePath (absolutePath) {
-  return path.relative(__dirname, absolutePath)
+  return path.isAbsolute(absolutePath) ? path.relative(__dirname, absolutePath) : absolutePath
 }
 
-function trimAbsolutePaths (results) {
-  if (!Array.isArray(results)) results = [results]
-  for (const result of results) {
-    for (const key in result) {
-      if (typeof (result[key]) === 'string') {
-        result[key] = trimAbsolutePath(result[key])
-      }
-    }
+function withRelativePaths (result) {
+  const copy = { ...result }
+  for (const key of ['workDirectory', 'workFile', 'entryDirectory', 'entryFile',
+    'emailDirectory', 'emailFile', 'lastPassBodyFile', 'lastFailBodyFile']) {
+    if (typeof copy[key] === 'string') copy[key] = trimAbsolutePath(copy[key])
   }
+  return copy
 }
 
 function writeResponseFile (work, testName) {
@@ -860,11 +857,8 @@ function writeResponseFile (work, testName) {
         prepLasts(work, 'Pass')
       }
 
-      // Remove absolute paths from strings.
-      trimAbsolutePaths(work)
-
       log(testName, "Writing '" + testName + "' work file: " + work.workFile)
-      fs.writeFileSync(work.workFile, JSON.stringify(work, null, 2))
+      fs.writeFileSync(work.workFile, JSON.stringify(withRelativePaths(work), null, 2))
     }
   })
 }
