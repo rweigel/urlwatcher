@@ -1,6 +1,5 @@
 let URLWatcher = 
   {
-    'displayLocalTime': true, // Time stamps in local time
     'lastClicked': '',
     'settings': {},
     'plots':
@@ -103,6 +102,67 @@ let URLWatcher =
     }
   }
 
+// Keep numeric offsets from older dashboard links usable.
+const legacyTimezones = {
+  '-720': 'Etc/GMT+12', '-660': 'Pacific/Pago_Pago', '-600': 'Pacific/Honolulu',
+  '-570': 'Pacific/Marquesas', '-540': 'America/Anchorage', '-480': 'America/Los_Angeles',
+  '-420': 'America/Denver', '-360': 'America/Chicago', '-300': 'America/New_York',
+  '-240': 'America/Halifax', '-210': 'America/St_Johns', '-180': 'America/Argentina/Buenos_Aires',
+  '-120': 'Atlantic/South_Georgia', '-60': 'Atlantic/Cape_Verde', '0': 'UTC',
+  '60': 'Europe/Paris', '120': 'Europe/Athens', '180': 'Asia/Riyadh',
+  '210': 'Asia/Tehran', '240': 'Asia/Dubai', '270': 'Asia/Kabul',
+  '300': 'Asia/Karachi', '330': 'Asia/Kolkata', '345': 'Asia/Kathmandu',
+  '360': 'Asia/Dhaka', '390': 'Asia/Yangon', '420': 'Asia/Bangkok',
+  '480': 'Asia/Shanghai', '525': 'Australia/Eucla', '540': 'Asia/Tokyo',
+  '570': 'Australia/Adelaide', '600': 'Australia/Sydney', '630': 'Australia/Lord_Howe',
+  '660': 'Pacific/Guadalcanal', '720': 'Pacific/Auckland', '765': 'Pacific/Chatham',
+  '780': 'Pacific/Tongatapu', '840': 'Pacific/Kiritimati'
+};
+const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const timezones = new Map();
+for (const zone of [...Object.values(legacyTimezones), localTimezone]) {
+  const canonical = Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
+  if (!timezones.has(canonical)) timezones.set(canonical, zone);
+}
+
+function selectedTimezone() {
+  const value = getHashValue('timezone');
+  const zone = Object.prototype.hasOwnProperty.call(legacyTimezones, value) ? legacyTimezones[value] : value;
+  if (zone) {
+    try {
+      const canonical = Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
+      if (timezones.has(canonical)) return timezones.get(canonical);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      if (zone !== 'local') console.warn(`Unknown time zone: ${zone}`);
+    }
+  }
+  return timezones.get(localTimezone) || localTimezone;
+}
+
+function timezoneOffset(formatter, date) {
+  const { year, month, day, hour, minute, second } = Object.fromEntries(
+    formatter.formatToParts(date).map(({ type, value }) => [type, Number(value)])
+  );
+  const wallTime = Date.UTC(year, month - 1, day, hour, minute, second, date.getUTCMilliseconds());
+  return (wallTime - date.getTime()) / 60000;
+}
+
+function timezoneFormatter(timeZone) {
+  return new Intl.DateTimeFormat('en', {
+    timeZone, hourCycle: 'h23',
+    year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: 'numeric', minute: 'numeric', second: 'numeric'
+  });
+}
+
+function formatUTCOffset(minutes) {
+  const absolute = Math.floor(Math.abs(minutes));
+  const hours = String(Math.floor(absolute / 60)).padStart(2, '0');
+  const remainder = String(absolute % 60).padStart(2, '0');
+  return `UTC ${minutes < 0 ? '-' : '+'}${hours}:${remainder}`;
+}
+
 $(document).ready(() => {
 
   // Processing starts by downloading tests. When download complete,
@@ -118,7 +178,7 @@ $(document).ready(() => {
   });
 
   // Drop-down change events
-  ['date','test','category'].forEach(function (item) {
+  ['date','test','category','timezone'].forEach(function (item) {
     $('#' + item + 'Dropdown').change(function(evt) {
       let val = $(this).val();
       console.log("#" + item + "Dropdown.change(): Changed to " + val);
@@ -131,6 +191,19 @@ $(document).ready(() => {
       }
     });
   })
+
+  const now = new Date();
+  const options = [...timezones.values()].map(value => ({ value, minutes: timezoneOffset(timezoneFormatter(value), now) }));
+  options.sort((a, b) => a.minutes - b.minutes || a.value.localeCompare(b.value));
+  for (const { value, minutes } of options) {
+    const label = `${formatUTCOffset(minutes)} - ${value.replace(/_/g, ' ')}`;
+    $('#timezoneDropdown').append($('<option></option>').val(value).text(label));
+  }
+  $('#timezoneDropdown').val(selectedTimezone());
+
+  $('#previousDay, #nextDay').click(function () {
+    setHashValue('date', $(this).attr('data-date'));
+  });
 
   // hashchange() is the main app initialization and update function
   $(window).on('hashchange', hashchange)
@@ -212,7 +285,7 @@ function hashchange(evt) {
 
   let testSelected = getHashValue('test');
   let categories = Object.keys(URLWatcher['categories']);
-  let tests = URLWatcher['categories'][categorySelected];
+  let tests = URLWatcher['categories'][category];
   let test = testSelected;
   console.log('hashchange(): categorySelected = ' + categorySelected);
   console.log('hashchange(): testSelected = ' + testSelected);
@@ -223,12 +296,12 @@ function hashchange(evt) {
 
   $('#categoryDropdown').empty();
   categories.forEach(function(item, i) {
-    $('#categoryDropdown').append($('<option></option>').val(item).html(item));
+    $('#categoryDropdown').append($('<option></option>').val(item).text(item));
   })
 
   $('#testDropdown').empty();
   tests.forEach(function(item, i) {
-    $('#testDropdown').append($('<option></option>').val(item).html(item));
+    $('#testDropdown').append($('<option></option>').val(item).text(item));
   })
 
   hashchange.selfTrigger = true;
@@ -238,9 +311,16 @@ function hashchange(evt) {
   $("#categoryDropdown").val(category);
   $("#testDropdown").val(test);
 
-  test = category + "/" + test;
+  const statusURL = "status?category=" + encodeURIComponent(category);
+  $("#categoryJSON").attr("href", statusURL);
+  $("#testJSON").attr("href", statusURL + "&test=" + encodeURIComponent(test));
+  $("#statusJSON").prop("hidden", false);
+
+  const testLabel = category + "/" + test;
+  test = [category, test].map(name => encodeURIComponent(encodeURIComponent(name))).join("/");
 
   // Get available dates for selected test
+  $('#previousDay, #nextDay').prop('disabled', true);
   getDates(test, function(dates) {
 
     let date = getHashValue("date");
@@ -264,24 +344,17 @@ function hashchange(evt) {
 
     // Set date value in dropdown
     $("#dateDropdown").val(date);
+    const index = dates.indexOf(date);
+    $('#previousDay').attr('data-date', dates[index + 1] || '').prop('disabled', index + 1 >= dates.length);
+    $('#nextDay').attr('data-date', dates[index - 1] || '').prop('disabled', index <= 0);
 
-    // Show time zone in header
-    if (URLWatcher['displayLocalTime']) {
-      let timeZoneName = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      let split = new Date().toString().split("GMT");
-      //let timeZoneNumber = "GMT" + split[1]; 
-      // To get, e.g., GMT-0400.
-      $('#timezone').text("Time Zone: " 
-                + timeZoneName.replace("_"," "));
-    } else {
-      $('#timezone').text("Time Zone: GMT");
-    }
+    $("#timezoneDropdown").val(selectedTimezone());
 
     // Compute data file name
     let logFile = "log/" + test + "/log/" + date + ".csv";
 
     // Set tab/window title
-    document.title = "URLWatch: " + test;
+    document.title = "URLWatch: " + testLabel;
 
     // Set and show log directory link
     $('#logDirectory').attr("href", "log/" + test + "/").show();
@@ -353,7 +426,7 @@ function setHash(obj) {
   let hash = "#";
   let sep = "";
   for (let key in obj) {
-    hash = hash + sep + key + "=" + obj[key];
+    hash = hash + sep + encodeURIComponent(key) + "=" + encodeURIComponent(obj[key]);
     if (sep === "") {
       sep = "&";
     }
@@ -377,8 +450,7 @@ function getHashValue(key) {
 }
 
 function getHash() {
-  // https://github.com/allmarkedup/purl
-  return purl(window.location.href).fparam();
+  return Object.fromEntries(new URLSearchParams(window.location.hash.slice(1)));
 }
 
 // AJAX JSON fetch
@@ -409,7 +481,7 @@ function getDates(test, cb) {
       console.log(data)
       let files = [];
       // Set drop-down values.
-      $.each(data, function (i, p) {
+      $.each(data.sort().reverse(), function (i, p) {
         let file = p.replace(".csv", "");
         files.push(file);
         $('#dateDropdown').append($('<option></option>').val(file).html(file));

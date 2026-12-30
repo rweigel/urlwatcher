@@ -16,7 +16,7 @@ option {
     border: 0;
     appearance: none;
     font-family: Times;
-    font-size: 16;    
+    font-size: 16;
 }
 
 a:link {
@@ -28,6 +28,31 @@ a:visited {
 
 #header {
     text-align: center;
+}
+
+#links {
+    display: inline-block;
+}
+
+#timezoneLabel {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.25em;
+    max-width: 100%;
+    white-space: nowrap;
+}
+
+#timezoneDropdown {
+    min-width: 0;
+}
+
+#previousDay, #nextDay {
+    background: none;
+    border: none;
+}
+
+#previousDay {
+    transform: scaleX(-1);
 }
 
 #testDropdown, #displayDropdown, #logDirectory, #testSettings, #testDataSpan {

@@ -1,6 +1,7 @@
 // Plot functions
 
 function plot(logFile, test, cb) {
+  const formatter = timezoneFormatter(selectedTimezone());
 
   plot.setCanvasWH = function() {
     let vp = viewportWH();
@@ -198,30 +199,22 @@ function plot(logFile, test, cb) {
     console.log('plotly_click(): Click-on-data event. Data:');
     console.log(eventdata);
 
-    d = new Date(eventdata['points'][0]['x'].replace(" ","T"));
-    //console.log('plotly_click(): First time value:');
-    //console.log(d)
-    if (URLWatcher['displayLocalTime']) {
-      off = d.getTimezoneOffset()*60000;
-      console.log('plotly_click(): Timezone offset = ' + off);
-    }
-
     if (eventdata['points'][0]['data']['marker']['color'] === 'red') {
       console.log('plotly_click(): Updating link to JSON test file');
-      let href = 'log/' + test + '/requests/' + d.toISOString().replace("Z", "") + '.json';
+      let href = requestFileURL(eventdata.points[0]);
       if (true) {
         window.open(href,'_blank');
       } else {
         $('#testDataLink')
           .css('background-color', 'yellow')
           .attr('href', href);
-        $('#testDataSpan').css('visibility','visible');
+        $('#testDataSpan').prop('hidden', false);
         // Remove background color after 1000 ms.
         setTimeout(() => {
           $('#testDataLink').css('background-color','')}, 1000);
       }
     } else {
-      $('#testDataSpan').css('visibility','hidden');
+      $('#testDataSpan').prop('hidden', true);
     }
   }
 
@@ -233,8 +226,7 @@ function plot(logFile, test, cb) {
       return;
     }
 
-    let d = new Date(event['points'][0]['x'].replace(" ","T"));
-    let href = 'log/' + test + '/requests/' + d.toISOString().replace("Z", "") + '.json';
+    let href = requestFileURL(event.points[0]);
 
     if (plotly_hover.hovered === undefined) {
       plotly_hover.hovered = {};
@@ -253,6 +245,10 @@ function plot(logFile, test, cb) {
       $("#hoverinfo").text(plotly_hover.hovered[href]).show();
     })
   };
+
+  function requestFileURL(point) {
+    return 'log/' + test + '/requests/' + new Date(point.customdata).toISOString().slice(0, -1) + '.json';
+  }
 
   function plotly_unhover(data) {
     //console.log("plotly_unhover(): Called.")
@@ -274,6 +270,10 @@ function plot(logFile, test, cb) {
     let paramID = URLWatcher['plots'][p]['paramID'];
 
     layouts[p]       = JSON.parse(JSON.stringify(URLWatcher['plotly']['layout']));
+    if (p === 0 && URLWatcher['plots'].length > 1) {
+      layouts[p].xaxis.showticklabels = false;
+      layouts[p].margin.b = 10;
+    }
     trace['good'][p] = JSON.parse(JSON.stringify(URLWatcher['plotly']['trace']['good']));
     trace['bad'][p]  = JSON.parse(JSON.stringify(URLWatcher['plotly']['trace']['bad']));
 
@@ -290,6 +290,7 @@ function plot(logFile, test, cb) {
     for (key in trace) {
       trace[key][p]['x'] = data['date'];
       trace[key][p]['y'] = data[key];
+      trace[key][p]['customdata'] = rows.map(row => row.Date);
       // Set width of bars to be about 2 pixels.
       dt = 1000*Math.ceil((maxDate - minDate)/1000)
       trace[key][p]['width'] = 2*dt/(vp.width - margin);
@@ -422,16 +423,11 @@ function plot(logFile, test, cb) {
     let Ngood = 0;
     let Nbad = 0;
     let Nnosample = 0;
-    let datestr = "";
     for (let r = 0; r < rows.length; r++) {
-      if (URLWatcher['displayLocalTime']) {
-        let d = new Date(rows[r]['Date']);
-        let off = d.getTimezoneOffset()*60000;
-        d.setTime(d.getTime() - off);
-        datestr = d.toISOString().replace(/T/,' ').replace(/Z/,'');
-      } else {
-        datestr = row[r]['Date'].replace(/T/,' ').replace(/Z/,'');
-      }
+      const d = new Date(rows[r].Date);
+      const offset = timezoneOffset(formatter, d);
+      d.setTime(d.getTime() + offset * 60000);
+      const datestr = d.toISOString().replace('T', ' ').slice(0, -1);
       let good = rows[r][key];
       let bad = NaN;
       let nosample = NaN;

@@ -27,22 +27,28 @@
 	<div id="header">
 		<select id="categoryDropdown"></select>
 		<select id="testDropdown"></select>
+		<button id="previousDay" type="button" aria-label="Previous day" title="Previous day" disabled>&#x27A1;&#xFE0E;</button>
 		<select id="dateDropdown"></select>
+		<button id="nextDay" type="button" aria-label="Next day" title="Next day" disabled>&#x27A1;&#xFE0E;</button>
 		<span id="links">
-			&nbsp;|&nbsp;
 			<a id="logDirectory" target="_blank">Log directory</a>
-			&nbsp;|&nbsp;
+			┃
 			<a id="testSettings" target="_blank">Test settings</a>
-			&nbsp;|&nbsp;
+			┃
       <a id="testURL" target="_blank">Test URL</a>
-      &nbsp;|&nbsp;
+      ┃
+      <span id="statusJSON" hidden>JSON:
+        <a id="categoryJSON" target="_blank" rel="noopener">category</a>
+				&nbsp;
+        <a id="testJSON" target="_blank" rel="noopener">test</a>
+      </span>
 		</span>
-		<span id="testDataSpan" style="visibility: hidden;">
+		<span id="testDataSpan" hidden>
 			<a id="testDataLink" target="_blank">Test file</a>
-			&nbsp;|&nbsp;	
 		</span>
-		<span id="timezone">
-		</span>
+		<label id="timezoneLabel">┃ Time Zone:
+			<select id="timezoneDropdown"></select>
+		</label>
 	</div>
 	<div id="plots"/>
 

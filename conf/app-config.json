@@ -10,7 +10,7 @@
 		"emailThreshold": 1,
 
 		"__comment": "'sendmail' (use if able to send emails from local system) or 'nodemailer' (send using external system)",
-		"__comment": "Use '' or false if no emails are desired (only response files will be created).",
+		"__comment": "Use '' or false if no emails are desired (only response files will be created). URLWatcher waits at most 10 seconds for an email send to finish.",
 		"emailMethod": "sendmail",
 
 		"debug": true,
@@ -21,8 +21,11 @@
 		"__comment": "Hostname of test used in email subject line",
 		"hostname": "",
 
-		"__comment": "Location of file with tests for app to run. Path is relative to location of app.js",
+		"__comment": "urlTestsFile accepts a local path relative to the URLWatcher directory, a trusted HTTP(S) URL, or a non-empty array mixing both. URLWatcher combines tests from all manifests and rejects conflicting category/test names. A category can reference a test file or contain tests inline. In a hosted manifest, relative test file references are resolved against the manifest's final URL (for example, servers/CDAWeb.json beside a hosted hapi.json).",
 		"urlTestsFile": "conf/example.json",
+
+		"__comment": "Milliseconds between re-reads of all test manifests and referenced files. Use 0 or omit to disable. Added and changed tests start immediately, removed tests stop, and unchanged tests keep their results. A failed re-read keeps the current tests.",
+		"urlTestsFileCheck": 0,
 
 		"__comment": "The app starts a web server on this port that serves files in the html and log directories.",
 		"serverPort": 4444,

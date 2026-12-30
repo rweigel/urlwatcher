@@ -22,7 +22,11 @@
 		"debug": false,
 		"logDirectory": "log",
 		"hostname": "",
-		"urlTestsFile": "conf/hapi/hapi.json",
+		"urlTestsFileCheck": 300000,
+		"urlTestsFile": [
+			"https://hapi-server.org/meta/urlwatcher/hapi.json",
+			"conf/hapi/tests-misc.json"
+		],
 		"serverPort": 4444,
 		"publicHTML": "https://hapi-server.org/urlwatcher/"
 	},

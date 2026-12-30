@@ -1,6 +1,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { isDeepStrictEqual } = require('util')
 
 const clc = require('chalk')
 const cron = require('node-cron')
@@ -25,12 +26,14 @@ if (ver < verMin) {
 }
 
 const app = { lastEmail: false }
+const defaultPort = 4444
+const emailTimeoutMs = 10000
 
 const argv =
   yargs
     .strict()
     .help()
-    .describe('port', 'Server port')
+    .describe('port', `Server port (overrides configuration; default: ${defaultPort})`)
     .alias('port', 'p')
     .describe('conf', 'Server configuration file')
     .alias('conf', 'c')
@@ -38,99 +41,130 @@ const argv =
     .describe('debug', 'Show verbose log messages.')
     .alias('debug', 'd')
     .default({
-      port: false,
       debug: 'false',
       conf: path.join(__dirname, '/conf/app-config.json')
     })
     .argv
 
-const config = readConfig(argv.conf)
+const config = readConfig(argv.conf, argv.port)
+let urlTests = Object.create(null)
+let testDefinitions = Object.create(null)
+let testSourceFiles
+const testTimers = new Map()
 
-if (argv.port && config.app.serverPort) {
-  log(null, 'Port given on command line and in config file. Using command line value.', 'warning')
-  config.app.serverPort = argv.port
-}
+start().catch(error => {
+  log(null, error.message, 'error')
+  process.exit(1)
+})
 
-exceptions(config)
+async function start () {
+  const firstTests = applyTests(await readTests())
+  exceptions(config)
+  config.app.hostname = config.app.hostname || os.hostname()
 
-config.app.hostname = config.app.hostname || os.hostname()
-
-const urlTests = readTests()
-
-if (config.app.emailStatus) {
-  log(null, 'Sending start-up message to ' + config.app.emailStatusTo)
-  const html = prettyHtml(urlTests)
-  const title = 'URLWatcher started on ' + config.app.hostname + ' at ' + (new Date()).toISOString()
-  const body = 'View results at ' + config.app.publicHTML + '<br/>Configuration:<br/>' + html
-  email(config.app.emailStatusTo, title, body)
-} else {
-  log(null, 'Not sending application start/stop messages' + ' b/c config.app.emailStatus = false.')
-}
-
-for (const testName in urlTests) {
-  // Prepare configuration file with masked email address
-  const settingsDir = path.join(config.app.logDirectory, testName)
-  const settingsFile = path.join(settingsDir, '/settings.json')
-  if (!fs.existsSync(settingsDir)) {
-    mkdirp.sync(settingsDir)
+  if (config.app.emailStatus) {
+    log(null, 'Sending start-up message to ' + config.app.emailStatusTo)
+    const html = prettyHtml(urlTests)
+    const title = 'URLWatcher started on ' + config.app.hostname + ' at ' + (new Date()).toISOString()
+    const body = 'View results at ' + config.app.publicHTML + '<br/>Configuration:<br/>' + html
+    email(config.app.emailStatusTo, title, body)
+  } else {
+    log(null, 'Not sending application start/stop messages' + ' b/c config.app.emailStatus = false.')
   }
 
-  const fullEmail = urlTests[testName].emailAlertsTo
+  startTests(firstTests)
 
-  // Mask email address.
-  urlTests[testName].emailAlertsTo = maskEmailAddress(fullEmail)
-
-  // Write configuration file to web-accessible directory
-  const msg = JSON.stringify(urlTests[testName], null, 4)
-  fs.writeFile(settingsFile, msg, (err) => {
-    if (err) {
-      log(testName, err, 'error')
-    } else {
-      log(testName, 'Wrote ' + settingsFile)
+  if (config.app.emailStatusCron) {
+    // https://www.npmjs.com/package/node-cron
+    const expression = config.app.emailStatusCron.expression
+    if (!cron.validate(expression)) {
+      log(null, `Cron expression '${expression}' is invalid. Exiting.`, 'error')
+      process.exit(0)
     }
-  })
+    const msgo = `cron expression: ${expression}; Time Zone: ${config.app.emailStatusCron.timezone}`
+    log(null, `Starting emailStatus cron job. ${msgo}`)
+    cron.schedule(expression, () => {
+      const msg = `Running summary() due to ${msgo}`
+      log(null, msg)
+      summary()
+    })
+  }
 
-  // Reset email address.
-  urlTests[testName].emailAlertsTo = fullEmail
+  if (config.app.logDeleteCron) {
+    // https://www.npmjs.com/package/node-cron
+    const expression = config.app.logDeleteCron.expression
+    if (!cron.validate(expression)) {
+      log(null, `Cron expression '${expression}' is invalid. Exiting.`, 'error')
+      process.exit(0)
+    }
+    const msgo = `cron expression: ${expression}; Time Zone: ${config.app.logDeleteCron.timezone}`
+    log(null, `Starting logDelete cron job. ${msgo}`)
+    cron.schedule(expression, () => {
+      log(null, `Running deleteOldLogs() due to ${msgo}`)
+      deleteOldLogs()
+    }, { timezone: config.app.logDeleteCron.timezone })
+  }
 
-  // Create array to store past results.
-  urlTests[testName].results = []
-
-  // Start test process
-  log(testName, 'Starting first test for ' + testName)
-  geturl(testName)
+  logMemory(true)
+  server()
+  scheduleTestFileCheck()
 }
 
-
-if (config.app.emailStatusCron) {
-  // https://www.npmjs.com/package/node-cron
-  const expression = config.app.emailStatusCron.expression
-  if (!cron.validate(expression)) {
-    log(null, `Cron expression '${expression}' is invalid. Exiting.`, 'error')
-    process.exit(0)
+function applyTests ({ definitions, sourceFiles }) {
+  const active = Object.create(null)
+  const changed = []
+  for (const [name, definition] of Object.entries(definitions)) {
+    if (isDeepStrictEqual(testDefinitions[name], definition)) {
+      active[name] = urlTests[name]
+    } else {
+      active[name] = { ...definition, results: [] }
+      changed.push(name)
+    }
   }
-  const msgo = `cron expression: ${expression}; Time Zone: ${config.app.emailStatusCron.timezone}`
-  log(null, `Starting emailStatus cron job. ${msgo}`)
-  cron.schedule(expression, () => {
-    const msg = `Running summary() due to ${msgo}`
-    log(null, msg)
-    summary()
-  })
+  for (const name of Object.keys(urlTests)) {
+    if (active[name] !== urlTests[name]) {
+      clearTimeout(testTimers.get(name))
+      testTimers.delete(name)
+    }
+  }
+  urlTests = active
+  testDefinitions = definitions
+  testSourceFiles = sourceFiles
+  return changed
 }
 
-if (config.app.logDeleteCron) {
-  // https://www.npmjs.com/package/node-cron
-  const expression = config.app.logDeleteCron.expression
-  if (!cron.validate(expression)) {
-    log(null, `Cron expression '${expression}' is invalid. Exiting.`, 'error')
-    process.exit(0)
+function startTests (names) {
+  for (const name of names) {
+    const settingsDir = path.join(config.app.logDirectory, name)
+    const settingsFile = path.join(settingsDir, 'settings.json')
+    const settings = { ...urlTests[name], emailAlertsTo: maskEmailAddress(urlTests[name].emailAlertsTo) }
+    try {
+      mkdirp.sync(settingsDir)
+      fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 4))
+      log(name, 'Wrote ' + settingsFile)
+    } catch (error) {
+      log(name, error, 'error')
+    }
+    log(name, 'Starting first test for ' + name)
+    geturl(name)
   }
-  const msgo = `cron expression: ${expression}; Time Zone: ${config.app.logDeleteCron.timezone}`
-  log(null, `Starting logDelete cron job. ${msgo}`)
-  cron.schedule(expression, () => {
-    log(null, `Running deleteOldLogs() due to ${msgo}`)
-    deleteOldLogs()
-  }, { timezone: config.app.logDeleteCron.timezone })
+}
+
+function scheduleTestFileCheck () {
+  const interval = config.app.urlTestsFileCheck
+  if (!interval || shutdown.called) return
+  setTimeout(async () => {
+    if (shutdown.called) return
+    let updated
+    try {
+      updated = await readTests()
+    } catch (error) {
+      log(null, `Could not re-read test files; keeping current tests: ${error.message}`, 'warning')
+    }
+    if (shutdown.called) return
+    if (updated) startTests(applyTests(updated))
+    scheduleTestFileCheck()
+  }, interval)
 }
 
 function summary () {
@@ -196,22 +230,6 @@ function deleteOldLogs () {
   }
 }
 
-const testNames = Object.keys(urlTests)
-const testObj = {}
-for (const id of Object.keys(urlTests)) {
-  const testCategory = id.split('/')[0]
-  const testComponent = id.split('/')[1]
-  if (!testObj[testCategory]) {
-    testObj[testCategory] = []
-  }
-  testObj[testCategory].push(testComponent)
-}
-
-logMemory(true)
-
-// Start server for serving log files and plots.
-server()
-
 function server () {
   const express = require('express')
   const serveIndex = require('serve-index')
@@ -231,6 +249,11 @@ function server () {
 
   app.get('/log/tests.json',
     function (req, res) {
+      const testObj = Object.create(null)
+      for (const { category, testName } of Object.values(urlTests)) {
+        if (!testObj[category]) testObj[category] = []
+        testObj[category].push(testName)
+      }
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(testObj, null, 2) + '\n')
     })
@@ -238,7 +261,7 @@ function server () {
   app.get(/^\/log\/(.*)\/log\/files\.json$/,
     function (req, res) {
       log(null, 'Request for ' + req.params[0] + '/log/files.json')
-      if (!testNames.includes(req.params[0])) {
+      if (!urlTests[req.params[0]]) {
         res.sendStatus(400)
         return
       }
@@ -255,45 +278,38 @@ function server () {
       )
     })
 
-  app.get(/^\/status\/(.*)$/,
-    function (req, res) {
-      // req.params[0] is the part of the URL that matches the regex in app.get()
-      const requestedId = req.params[0]
-      const requestedCategory = requestedId.split('/')[0]
-      const requestedComponent = requestedId.split('/')[1]
-      const results = {}
-      let found = false
-      if (requestedId in urlTests) {
-        found = true
-        // If exact match to a test id, return results for that test.
-        // e.g. /status/CDAWeb/landing
-        results.tests = urlTests[requestedId].tests
-        results.results = urlTests[requestedId].results
-        trimAbsolutePaths(results.results)
-      } else if (!requestedComponent) {
-        // Not an exact match. Return all results for tests with id that
-        // starts with req.params[0]. e.g., /status/CDAWeb
-        results[requestedCategory] = {}
-        for (const id of Object.keys(urlTests)) {
-          const testCategory = id.split('/')[0]
-          const testComponent = id.split('/')[1]
-          if (testCategory === requestedCategory) {
-            log(null, 'testCategory: ' + testCategory)
-            found = true
-            results[testCategory][testComponent] = {}
-            results[testCategory][testComponent].tests = urlTests[id].tests
-            results[testCategory][testComponent].results = urlTests[id].results
-            trimAbsolutePaths(results[testCategory][testComponent].results)
-          }
-        }
-      }
-      if (found) {
-        res.setHeader('Content-Type', 'application/json')
-        res.send(JSON.stringify(results, null, 2))
-      } else {
-        res.sendStatus(404)
-      }
-    })
+  app.get('/status', (req, res) => {
+    const { category, test } = req.query
+    if (typeof category !== 'string' || !category ||
+        (test !== undefined && (typeof test !== 'string' || !test))) {
+      return res.sendStatus(400)
+    }
+    sendStatus(res, category, test)
+  })
+
+  app.get(/^\/status\/(.*)$/, (req, res) => {
+    const [category, test, ...extra] = req.params[0].split('/')
+    if (extra.length) return res.sendStatus(404)
+    sendStatus(res, category, test || undefined)
+  })
+
+  function sendStatus (res, category, testName) {
+    const categoryTests = Object.values(urlTests).filter(entry => entry.category === category)
+    if (!categoryTests.length || (testName !== undefined && !categoryTests.some(entry => entry.testName === testName))) {
+      return res.sendStatus(404)
+    }
+
+    function status (name) {
+      const { tests, results } = urlTests[testKey(category, name)]
+      trimAbsolutePaths(results)
+      return { tests, results }
+    }
+
+    if (testName !== undefined) return res.json(status(testName))
+    const tests = Object.create(null)
+    for (const { testName } of categoryTests) tests[testName] = status(testName)
+    res.json({ [category]: tests })
+  }
 
   app.listen(config.app.serverPort, function (err) {
     if (err) {
@@ -333,19 +349,17 @@ function report (testName) {
     fs.writeFileSync(work.entryFile, 'Date,status,ttfb,dl,total,size,fails\n', 'utf8')
   }
   fs.appendFileSync(work.entryFile, entry, 'utf8')
-  log(testName, "Wrote '" + testName + "' entry: " + entry.trim())
 
   writeResponseFile(work, testName)
 
-  // Re-read test file on each iteration?
-  try {
-    // urlTests = readTests();
-  } catch (e) {
-    log(testName, 'report(): Re-read of tests failed. Using previous tests.', 'warning')
-  }
+  queueTest(testName, urlTests[testName].interval)
+}
 
-  // Queue next test on testName
-  setTimeout(() => { geturl(testName) }, urlTests[testName].interval)
+function queueTest (testName, delay, attempt) {
+  testTimers.set(testName, setTimeout(() => {
+    testTimers.delete(testName)
+    geturl(testName, attempt)
+  }, delay))
 }
 
 function geturl (testName, attempt) {
@@ -354,7 +368,8 @@ function geturl (testName, attempt) {
   work.requestStartTime = new Date()
   work.testName = testName
 
-  const url = urlTests[testName].url
+  const activeTest = urlTests[testName]
+  const url = activeTest.url
   work.url = url
   if (!url.match(/^http/)) {
     const emsg = `Protocol ${url.replace(/^(.*):.*/, '$1')} is not supported.`
@@ -373,7 +388,7 @@ function geturl (testName, attempt) {
     url,
     time: true,
     timeout: urlTests[testName].tests.timeout,
-    headers: { 'User-Agent': 'urlwatcher; https://github.com/hapi-server/servers' },
+    headers: { 'User-Agent': 'hapibot-urlwatcher; https://github.com/hapi-server/servers' },
     maxAttempts: urlTests[testName].tests.maxAttempts || 3,
     retryDelay: urlTests[testName].tests.retryDelay || 1000,
     agent: keepAliveAgent
@@ -386,6 +401,8 @@ function geturl (testName, attempt) {
   log(testName, work.requestStartTime.toISOString() + ' Requesting: ' + url)
 
   request.get(opts, function (error, response, body) {
+    if (urlTests[testName] !== activeTest) return
+
     work.body = body
     work.timeout = false
     work.attempts = attempt
@@ -421,7 +438,7 @@ function geturl (testName, attempt) {
     if (retry && attempt < opts.maxAttempts) {
       const emsg = `${work.errorMessage} Retrying in ${opts.retryDelay} ms.`
       log(testName, emsg, 'error')
-      setTimeout(() => { geturl(testName, attempt + 1) }, opts.retryDelay)
+      queueTest(testName, opts.retryDelay, attempt + 1)
     } else {
       log(testName, `${work.errorMessage}`, 'error')
       test(testName, work)
@@ -619,26 +636,26 @@ function processTestResults (testName, work, fails) {
   body = body +
         '\n\nSummary file:\n  ' +
           config.app.publicHTML +
-          trimAbsolutePath(results[L - 1].entryFile) +
+          encodeLogPath(trimAbsolutePath(results[L - 1].entryFile)) +
         '\n\nTest configuration\n  ' +
           config.app.publicHTML + 'log/' +
-          testName + '/settings.json'
+          encodeLogPath(testName) + '/settings.json'
 
   if (L > 1) { // More than one test performed.
     // Assumes file from previous day exists.
     body = body +
           '\n\nLast two response files:\n  ' +
           config.app.publicHTML +
-          trimAbsolutePath(results[L - 1].workFile)
+          encodeLogPath(trimAbsolutePath(results[L - 1].workFile))
     body = body +
           '\n  ' +
           config.app.publicHTML +
-          trimAbsolutePath(results[L - 2].workFile)
+          encodeLogPath(trimAbsolutePath(results[L - 2].workFile))
   } else {
     body = body +
           '\n\nLast response file:\n  ' +
           config.app.publicHTML +
-          trimAbsolutePath(results[L - 1].workFile)
+          encodeLogPath(trimAbsolutePath(results[L - 1].workFile))
   }
 
   results[L - 1].testError = false
@@ -790,7 +807,6 @@ function writeResponseFile (work, testName) {
     // TODO: Don't bother checking if last 10 checks were OK?
     // Send only once per day
     // Send when fixed
-    log(testName, 'Checked disk space')
     if (diskSpace.free < diskMin || (notWin32 && inodeNums[1] < inodeMin)) {
       if (app.lastEmail === false) {
         app.lastEmail = true
@@ -846,14 +862,13 @@ function writeResponseFile (work, testName) {
       // Remove absolute paths from strings.
       trimAbsolutePaths(work)
 
-      log(testName, "Writing '" + testName + "' work file")
+      log(testName, "Writing '" + testName + "' work file: " + work.workFile)
       fs.writeFileSync(work.workFile, JSON.stringify(work, null, 2))
-      log(testName, "Wrote '" + testName + "' work file")
     }
   })
 }
 
-function readConfig (configFile) {
+function readConfig (configFile, port) {
   // Read configuration file
   if (!fs.existsSync(configFile)) {
     // Allow app to start even if email configuration file not found.
@@ -863,7 +878,13 @@ function readConfig (configFile) {
 
   const tmp = fs.readFileSync(configFile)
   const config = JSON.parse(tmp)
+  const configuredPort = config.app.serverPort
+  config.app.serverPort = port !== undefined ? port : (configuredPort == null ? defaultPort : configuredPort)
+  console.log(`URLWatcher starting on port ${config.app.serverPort}`)
   log(null, 'Read ' + configFile)
+  if (port !== undefined && configuredPort != null) {
+    log(null, 'Port given on command line and in config file. Using command line value.', 'warning')
+  }
 
   if (!config.app.emailMethod) {
     config.app.emailMethod = null
@@ -871,6 +892,12 @@ function readConfig (configFile) {
   const emailMethods = [null, 'sendmail', 'nodemailer', 'spawn']
   if (!emailMethods.includes(config.app.emailMethod)) {
     log(null, 'readConfig(): config.app.emailMethod must be one of: ' + emailMethods.join(','), 'error')
+    process.exit(1)
+  }
+  const checkInterval = config.app.urlTestsFileCheck
+  if (checkInterval !== undefined &&
+      (!Number.isInteger(checkInterval) || checkInterval < 0 || checkInterval > 2147483647)) {
+    log(null, 'app.urlTestsFileCheck must be an integer from 0 to 2147483647 milliseconds (0 disables re-reading).', 'error')
     process.exit(1)
   }
 
@@ -883,89 +910,134 @@ function readConfig (configFile) {
   return config
 }
 
-function readTests () {
-  // Read URL test file
-  const urlTestsFileName = path.join(__dirname, config.app.urlTestsFile)
-  let urlTests
-  if (fs.existsSync(urlTestsFileName)) {
-    const urlTestsFileBlob = fs.readFileSync(urlTestsFileName)
-    log(null, 'Reading ' + urlTestsFileName)
-    try {
-      urlTests = JSON.parse(urlTestsFileBlob)
-    } catch (e) {
-      log(null, 'Could not JSON parse ' + urlTestsFileName + '. Exiting.', 'error')
-      process.exit(1)
+async function readTestSource (source, remote) {
+  log(null, 'Reading ' + source)
+  let location = source
+  let body
+  if (remote) {
+    if (!/^https?:\/\//i.test(source)) {
+      throw new Error(`Unsupported test config URL "${source}"; use HTTP or HTTPS`)
     }
-    log(null, 'Read ' + urlTestsFileName)
+    const result = await new Promise((resolve, reject) => {
+      request({ url: source, timeout: 10000 }, (error, response, body) => {
+        if (error) return reject(new Error(`Could not fetch "${source}": ${error.message}`))
+        if (response.statusCode !== 200) {
+          return reject(new Error(`Could not fetch "${source}": HTTP ${response.statusCode}`))
+        }
+        resolve({ body, location: response.request.uri.href })
+      })
+    })
+    body = result.body
+    location = result.location
   } else {
-    log(null, 'File ' + urlTestsFileName + ' not found. Exiting.', 'error')
-    process.exit(1)
+    body = fs.readFileSync(source, 'utf8')
+  }
+  let data
+  try {
+    data = JSON.parse(body)
+  } catch (error) {
+    throw new Error(`Could not parse JSON in "${location}": ${error.message}`)
+  }
+  log(null, 'Read ' + location)
+  return { data, location }
+}
+
+async function readTests () {
+  const setting = config.app.urlTestsFile
+  const sources = Array.isArray(setting) ? setting : [setting]
+  if (sources.length === 0 || sources.some(source => typeof source !== 'string' || !source.trim())) {
+    throw new Error('app.urlTestsFile must be a file path or HTTP(S) URL, or a non-empty array of them')
   }
 
   // TODO: Create JSON schema for test file and validate.
   // TODO: Make urlTests an array instead of an object.
 
   // Replace references to files with content of file.
-  for (const testName in urlTests) {
-    if (typeof (urlTests[testName]) !== 'string') {
-      urlTests[testName + '/' + urlTests[testName].testName] = JSON.parse(JSON.stringify(urlTests[testName]))
-      delete urlTests[testName]
-    } else {
-      const fname = path.join(__dirname, urlTests[testName])
-      log(null, 'Reading and parsing\n  ' + fname)
-      if (!fs.existsSync(fname)) {
-        const msg = 'File ' + fname + ' referenced in ' + urlTestsFileName + ' not found. Exiting.'
-        log(null, msg, 'error')
-        process.exit(1)
-      }
-      let tmp = fs.readFileSync(fname)
-      try {
-        tmp = JSON.parse(tmp)
-      } catch (e) {
-        log(null, 'Could not JSON parse ' + fname + '. Exiting.', 'error')
-        process.exit(1)
-      }
+  const urlTests = Object.create(null)
+  const logKeys = new Set()
+  const sourceFiles = new Map()
+  for (const source of sources) {
+    const remote = /^https?:\/\//i.test(source)
+    const manifest = remote ? source : path.join(__dirname, source)
+    const { data: definitions, location } = await readTestSource(manifest, remote)
+    if (!definitions || typeof definitions !== 'object' || Array.isArray(definitions)) {
+      throw new Error(`Expected an object of test categories in "${location}"`)
+    }
 
-      delete urlTests[testName]
-      if (Array.isArray(tmp)) {
-        let k = 1
-        for (let i = 0; i < tmp.length; i++) {
-          if ('testName' in tmp[i]) {
-            urlTests[testName + '/' + tmp[i].testName] = tmp[i]
-          } else {
-            urlTests[testName + '/' + k] = tmp[i]
-            k = k + 1
-          }
-        }
+    for (const [category, definition] of Object.entries(definitions)) {
+      if (typeof definition === 'string') {
+        const reference = remote ? new URL(definition, location).href : path.join(__dirname, definition)
+        const { data: tests, location: testSource } = await readTestSource(reference, remote)
+        addTests(category, tests, testSource, location)
+      } else if (Array.isArray(definition)) {
+        addTests(category, definition, location, location)
+      } else {
+        addTest(category, String(definition && definition.testName), definition, location)
       }
     }
   }
 
   for (const testName in urlTests) {
+    const definition = urlTests[testName]
+    const sourceFile = sourceFiles.get(testName)
+    if (typeof definition.url !== 'string' || !definition.tests ||
+        typeof definition.tests !== 'object' || Array.isArray(definition.tests)) {
+      throw new Error(`Test "${testName}" needs a URL string and a tests object in "${sourceFile}"`)
+    }
     // Remove documentation nodes
     delete urlTests[testName].__comment
     delete urlTests[testName].tests.__comment
 
     urlTests[testName].emailThreshold = urlTests[testName].emailThreshold || 1
 
-    if (urlTests[testName].emailAlerts) {
-      const a = urlTests[testName].emailAlertsTo
-      const b = urlTests[testName].emailAlertsTo === '!!!!'
-      if (!a || b) {
-        log(testName, 'emailAlerts = true and emailAlertsTo not given in test ' + testName + '. Exiting.', 'error')
-        process.exit(1)
-      }
-    }
-    // Create array to store past results.
-    if (readTests.urlTestsLast && readTests.urlTestsLast[testName]) {
-      urlTests[testName].results = readTests.urlTestsLast[testName].results
-    } else {
-      urlTests[testName].results = []
+    const recipient = definition.emailAlertsTo
+    if ((recipient != null && typeof recipient !== 'string') ||
+        (definition.emailAlerts && (!recipient || recipient === '!!!!'))) {
+      throw new Error(`Test "${testName}": emailAlertsTo is missing or invalid in "${sourceFile}"`)
     }
   }
 
-  readTests.urlTestsLast = urlTests
-  return urlTests
+  return { definitions: urlTests, sourceFiles }
+
+  function addTests (category, tests, testSource, manifest) {
+    if (!Array.isArray(tests)) {
+      throw new Error(`Expected an array of tests in "${testSource}" (referenced by "${manifest}")`)
+    }
+    let k = 1
+    for (const test of tests) {
+      addTest(category, String(test && test.testName !== undefined ? test.testName : k++), test, testSource)
+    }
+  }
+
+  function addTest (category, testName, definition, sourceFile) {
+    if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
+      throw new Error(`Expected a test object for category "${category}" in "${sourceFile}"`)
+    }
+    const key = testKey(category, testName)
+    const logKey = key.toLowerCase()
+    if (logKeys.has(logKey)) {
+      throw new Error(`Conflicting URLWatcher log path for category "${category}", test "${testName}" in "${sourceFile}"`)
+    }
+    logKeys.add(logKey)
+    sourceFiles.set(key, sourceFile)
+    urlTests[key] = { ...definition, category, testName }
+  }
+}
+
+function testKey (category, testName) {
+  function segment (name) {
+    if (!name || name === '.' || name === '..') {
+      throw new Error(`Invalid URLWatcher name: ${JSON.stringify(name)}`)
+    }
+    return encodeURIComponent(name)
+  }
+
+  return `${segment(category)}/${segment(testName)}`
+}
+
+function encodeLogPath (file) {
+  // Escape literal percent signs in the on-disk names for HTTP links.
+  return file.split('/').map(encodeURIComponent).join('/')
 }
 
 function logMemory (firstCall) {
@@ -1000,19 +1072,9 @@ function publicURL (id, date) {
     date = date.toISOString()
   }
 
-  const ida = id.split('/')
-  let url = config.app.publicHTML +
-            '#date=' +
-            date.substring(0, 10) +
-            '&' +
-            'category=' +
-            ida[0]
-
-  if (ida.length > 0) {
-    url = url + '&' + 'test=' + ida[1]
-  }
-
-  return url
+  const { category, testName } = urlTests[id]
+  return `${config.app.publicHTML}#date=${date.substring(0, 10)}` +
+    `&category=${encodeURIComponent(category)}&test=${encodeURIComponent(testName)}`
 }
 
 function computeDirNames (testName, work) {
@@ -1075,7 +1137,6 @@ function email (to, subject, text, cb) {
     logMemory()
     log(testName, 'Writing ' + work.emailFile)
     fs.writeFileSync(work.emailFile, emailContent)
-    log(testName, 'Wrote ' + work.emailFile)
     logMemory()
   }
 
@@ -1091,7 +1152,9 @@ function email (to, subject, text, cb) {
 
   if (to === '!!!!' || to === '') {
     if (to === '!!!!') {
-      log(testName, 'Invalid email address of ' + to + '. Not sending email.', 'warning')
+      const setting = testName === null ? 'app.emailStatusTo' : 'emailAlertsTo'
+      const source = testName === null ? argv.conf : testSourceFiles.get(testName)
+      log(testName, `Invalid email address of ${to} for ${setting} in config file "${source}". Not sending alerts for this test.`, 'warning')
     } else {
       log(testName, 'No to address')
     }
@@ -1101,16 +1164,31 @@ function email (to, subject, text, cb) {
     return
   }
 
+  let completed = false
+  let child
+  const timer = setTimeout(() => {
+    log(testName, `Timed out waiting for ${config.app.emailMethod} email after ${emailTimeoutMs} ms.`, 'error')
+    if (child) child.kill()
+    complete()
+  }, emailTimeoutMs)
+
+  function complete () {
+    if (completed) return
+    completed = true
+    clearTimeout(timer)
+    if (cb) cb()
+  }
+
   if (config.app.emailMethod === 'spawn') {
     const { spawn } = require('child_process')
 
     const clSend = path.join(__dirname, '/test/email/sendmail.js')
     const clArgs = [clSend, to, config.spawn.from, subject, text]
     log(testName, `Spawning ${process.execPath} ${clSend} ${to} ${config.spawn.from} ${subject} ${text}`)
-    const child = spawn(process.execPath, clArgs)
-
-    child.on('exit', (code) => {
-      // child = null;
+    child = spawn(process.execPath, clArgs)
+    child.on('error', (err) => {
+      log(testName, `Could not start email process: ${err.message}`, 'error')
+      complete()
     })
 
     child.stderr.on('data', (data) => {
@@ -1119,11 +1197,7 @@ function email (to, subject, text, cb) {
 
     child.on('close', (code) => {
       log(testName, `spawn exited with code ${code}`)
-      if (cb) {
-        log(testName, 'Spawned')
-        log(testName, 'Executing callback.')
-        cb()
-      }
+      complete()
     })
   }
 
@@ -1135,15 +1209,11 @@ function email (to, subject, text, cb) {
       html: text
     }, function (err, reply) {
       if (err) {
-        log(testName, 'Error when attempting to send email:')
-        log(testName, err)
+        log(testName, `sendmail failed: ${err.stack || err}`, 'error')
       } else {
           log(testName, `Email sent. Reply: ${reply}`)
       }
-      if (cb) {
-        log(testName, 'Executing callback.')
-        cb()
-      }
+      complete()
     })
   }
 
@@ -1152,6 +1222,9 @@ function email (to, subject, text, cb) {
       host: config.nodemailer.host,
       port: config.nodemailer.port,
       ssl: true,
+      connectionTimeout: emailTimeoutMs,
+      greetingTimeout: emailTimeoutMs,
+      socketTimeout: emailTimeoutMs,
       auth: {
         user: config.nodemailer.user,
         pass: config.nodemailer.password
@@ -1165,18 +1238,11 @@ function email (to, subject, text, cb) {
       html: text
     }
 
-    transporter.sendMail(mailOptions, function (err, info) {
+    transporter.sendMail(mailOptions, function (err) {
       if (err) {
-        log(testName, 'email(): Error while attempting to send email:')
-        log(testName, err)
-      } else {
-        // console.log("Email send response:");
-        // console.log(info);
+        log(testName, `nodemailer failed: ${err.stack || err}`, 'error')
       }
-      if (cb) {
-        log(testName, 'email(): Executing callback.')
-        cb()
-      }
+      complete()
     })
   }
 }
@@ -1190,8 +1256,7 @@ function shutdown () {
     shutdown.called = true
   }
   if (config.app.emailStatus) {
-    log(null, 'Sending stop email.')
-    // TODO: Not working. See old URLWatch code, which worked.
+    log(null, 'Sending stop email and waiting for it to complete before exiting.')
     const subj = 'URLWatcher stopped on ' +
             config.app.hostname +
             ' at ' +
@@ -1236,7 +1301,7 @@ function log (testName, msg, etype) {
   const e = new Error()
   const stack = e.stack.toString().split(/\r\n|\n/)
   const line = stack[2].replace(/.*\//, '').replace(/:(.*):.*/, ':$1')
-  msg = trimAbsolutePath(msg)
+  msg = trimAbsolutePath(msg instanceof Error ? (msg.stack || msg.message) : String(msg))
   if (etype === 'error') {
     console.error(msgo + line + ' ' + clc.red(msg))
   } else if (etype === 'warning') {
@@ -1256,6 +1321,10 @@ function exceptions (config) {
     shutdown()
   })
   process.on('SIGINT', function () {
+    if (shutdown.called) {
+      log(null, 'Shutdown is still waiting for the stop email; Ctrl+C does not interrupt it.', 'warning')
+      return
+    }
     log(null, "process.on('SIGINT') called.")
     shutdown()
   })

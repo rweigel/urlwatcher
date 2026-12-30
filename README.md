@@ -23,6 +23,9 @@ node urlwatcher.js --help
 node urlwatcher.js
 ```
 
+The web server defaults to port 4444. Set `app.serverPort` in the configuration
+or override it with `--port` (`-p`). The first startup line shows the selected port.
+
 # Test
 
 The following runs a simulation and is not an actual unit test.
