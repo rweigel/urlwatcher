@@ -2,6 +2,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { isDeepStrictEqual } = require('util')
+const appLog = require('./app-log')
 
 const clc = require('chalk')
 const cron = require('node-cron')
@@ -13,16 +14,6 @@ const sendmail = require('sendmail')({ silent: true })
 const prettyHtml = require('json-pretty-html').default
 const nodemailer = require('nodemailer')
 const chkDskSpace = require('check-disk-space')
-
-const ver = parseInt(process.version.slice(1).split('.')[0])
-// Alternative approach: https://stackoverflow.com/a/41620850
-const verMin = 10
-if (ver < verMin) {
-  let msg = `node.js version >= ${verMin} required. `
-  msg += `Version ${process.version} is being used.`
-  log(null, msg, 'error')
-  process.exit(1)
-}
 
 const app = { lastEmail: false }
 const defaultPort = 4444
@@ -36,6 +27,7 @@ const argv =
     .alias('port', 'p')
     .describe('conf', 'Server configuration file')
     .alias('conf', 'c')
+    .option('log-dir', { type: 'string', default: 'log-app/', describe: 'Directory for daily application logs' })
     .boolean('debug')
     .describe('debug', 'Show verbose log messages.')
     .alias('debug', 'd')
@@ -45,7 +37,9 @@ const argv =
     })
     .argv
 
-const config = readConfig(argv.conf, argv.port)
+const logDir = path.resolve(argv['log-dir'])
+const output = appLog.open(logDir)
+let config
 let urlTests = Object.create(null)
 let testDefinitions = Object.create(null)
 let testSourceFiles
@@ -57,6 +51,9 @@ start().catch(error => {
 })
 
 async function start () {
+  if (parseInt(process.versions.node) < 10) throw new Error(`Node.js >= 10 required; running ${process.version}`)
+  appLog.prune(logDir)
+  config = readConfig(argv.conf, argv.port)
   const firstTests = applyTests(await readTests())
   exceptions(config)
   config.app.hostname = config.app.hostname || os.hostname()
@@ -106,6 +103,13 @@ async function start () {
 
   logMemory(true)
   server()
+  cron.schedule('0 0 * * *', () => {
+    try {
+      appLog.prune(logDir)
+    } catch (err) {
+      log(null, `Could not prune ${logDir}: ${err.message}`, 'error')
+    }
+  }, { timezone: 'UTC' })
   scheduleTestFileCheck()
 }
 
@@ -875,7 +879,7 @@ function readConfig (configFile, port) {
   const config = JSON.parse(tmp)
   const configuredPort = config.app.serverPort
   config.app.serverPort = port !== undefined ? port : (configuredPort == null ? defaultPort : configuredPort)
-  console.log(`URLWatcher starting on port ${config.app.serverPort}`)
+  output(`URLWatcher starting on port ${config.app.serverPort}`)
   log(null, 'Read ' + configFile)
   if (port !== undefined && configuredPort != null) {
     log(null, 'Port given on command line and in config file. Using command line value.', 'warning')
@@ -1187,11 +1191,11 @@ function email (to, subject, text, cb) {
     })
 
     child.stderr.on('data', (data) => {
-      console.error(`spawn stderr:\n  ${data}`)
+      log(testName, `spawn stderr:\n  ${data}`, 'error')
     })
 
-    child.on('close', (code) => {
-      log(testName, `spawn exited with code ${code}`)
+    child.on('close', (code, signal) => {
+      log(testName, `spawn exited with ${signal ? 'signal ' + signal : 'code ' + code}`, code === 0 ? undefined : 'error')
       complete()
     })
   }
@@ -1298,11 +1302,11 @@ function log (testName, msg, etype) {
   const line = stack[2].replace(/.*\//, '').replace(/:(.*):.*/, ':$1')
   msg = trimAbsolutePath(msg instanceof Error ? (msg.stack || msg.message) : String(msg))
   if (etype === 'error') {
-    console.error(msgo + line + ' ' + clc.red(msg))
+    output(msgo + line + ' ' + clc.red(msg), true)
   } else if (etype === 'warning') {
-    console.log(msgo + line + ' ' + clc.yellow(msg))
+    output(msgo + line + ' ' + clc.yellow(msg))
   } else {
-    console.log(msgo + line + ' ' + msg)
+    output(msgo + line + ' ' + msg)
   }
 }
 

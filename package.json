@@ -15,10 +15,11 @@
     "requestretry": "^7.1.0",
     "sendmail": "^1.4.1",
     "serve-index": "git+https://github.com/rweigel/serve-index.git#master",
+    "strip-ansi": "^6.0.1",
     "yargs": "^8.0.1"
   },
   "scripts": {
-    "test": "bash test/test.sh",
+    "test": "node test/app-log.js && bash test/test.sh",
     "start": "node urlwatcher.js -c private/app-config.json",
     "server": "nohup forever urlwatcher.js -c private/app-config.json"
   },

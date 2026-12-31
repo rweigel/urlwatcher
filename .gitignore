@@ -2,5 +2,6 @@
 .DS_Store
 private/
 log/
+log-app/
 node_modules/
 html/test.html
